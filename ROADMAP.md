@@ -17,7 +17,8 @@ Cuentas activas: Lucid 5 / Apex 0 / Topstep 0
 ## SECUENCIA
 
 ### Semana 1 — App signals/ operativa
-- [ ] 1.1 Esqueleto: Flask, Postgres B, Telegram nuevo, /health, deploy vivo
+- [x] 1.1 Esqueleto: Flask, Postgres B, Telegram nuevo, /health, deploy vivo
+        (cerrado 2026-09-25 — signals-production-196c.up.railway.app, db ok, telegram ok)
 - [ ] 1.2 Pine: copia de v3.4 forex → pine/futures_v1.pine. Reapuntar a ES/NQ.
         Agregar `version` y `bar_time` al payload. NO tocar lógica.
 - [ ] 1.3 Webhook + tabla signals (esquema heredado + estrategia_id + version_hash)
