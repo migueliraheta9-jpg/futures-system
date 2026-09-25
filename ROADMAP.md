@@ -23,7 +23,10 @@ Cuentas activas: Lucid 5 / Apex 0 / Topstep 0
         (cerrado 2026-09-25 — pine/futures_buy_v1.pine + futures_sell_v1.pine, fut-1.0.
          Fix día sintético por clave de fecha (CME sin vela 17:00). Ver DECISIONES #15)
         Agregar `version` y `bar_time` al payload. NO tocar lógica.
-- [ ] 1.3 Webhook + tabla signals (esquema heredado + estrategia_id + version_hash)
+- [x] 1.3 Webhook + tabla signals (esquema heredado + estrategia_id + version_hash)
+        (cerrado 2026-09-25 — /webhook signal/ciclo/fin_dia, 6/6 casos OK en prod.
+         estrategia_id y version_hash DIFERIDOS a 2.2: Railway no ve pine/ y
+         la estrategia aún no está congelada)
 - [ ] ► MEDIR: frecuencia real de señales en ES/NQ durante 5 días. Si <30/mes,
         evaluar tercer instrumento antes de seguir.
 

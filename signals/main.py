@@ -523,6 +523,8 @@ def health():
 
 @app.route("/test", methods=["GET"])
 def test():
+    if not validate_secret(request):
+        return jsonify({"error": "Unauthorized"}), 401
     msg = ("🔔 <b>futures-signals — prueba de conexion</b>\n"
            "━━━━━━━━━━━━━━━━━━━━━\n"
            f"✅ Backend v{VERSION_BACKEND} activo.\n"
