@@ -1,0 +1,780 @@
+//@version=5
+indicator("SmartFlow Sell v3.5", overlay=true, max_bars_back=3000, max_boxes_count=50, max_labels_count=200, max_lines_count=100)
+
+// ═══════════════════════════════════════════════════════════════
+//  SMARTFLOW SIGNALS v3.0 — Sistema ICT/CRT
+//  Miguel Iraheta — Quantum Flow Academy
+//  Correr en: H1
+//  Flujo: Daily Sintético (17:00 NY) → KZ → FVG/Liquidez H1 → Telegram
+// ═══════════════════════════════════════════════════════════════
+
+// ─────────────────────────────────────────
+// INPUTS
+// ─────────────────────────────────────────
+g1 = "⚙️ Configuración"
+direccion      = "Venta" // Fijo: Solo Ventas
+objetivo       = input.float(0.0, "Precio Objetivo (TP Macro)", group=g1)
+
+g2 = "🕐 Kill Zones (Horario NY)"
+kz_asia_ini = input.int(20, "Asia — Inicio",   minval=0, maxval=23, group=g2)
+kz_asia_fin = input.int(0,  "Asia — Fin",      minval=0, maxval=23, group=g2)
+kz_lon_ini  = input.int(2,  "London — Inicio", minval=0, maxval=23, group=g2)
+kz_lon_fin  = input.int(5,  "London — Fin",    minval=0, maxval=23, group=g2)
+kz_ny_ini   = input.int(7,  "NY — Inicio",     minval=0, maxval=23, group=g2)
+kz_ny_fin   = input.int(13, "NY — Fin",        minval=0, maxval=23, group=g2)
+
+g3 = "🔍 Filtros"
+atr_per       = input.int(14,   "ATR período (días sintéticos)", group=g3)
+fvg_daily_pct = input.float(0.20, "FVG mín Daily (%ATR)",        group=g3, step=0.01)
+fvg_h1_pct    = input.float(0.05, "FVG mín H1 (%ATR)",           group=g3, step=0.01)
+una_por_kz    = input.bool(true,  "Una señal por KZ",             group=g3)
+heredar_fvg   = input.bool(true,  "Heredar FVG entre KZs",        group=g3)
+
+g4 = "🎨 Visual"
+show_kz   = input.bool(true, "Pintar Kill Zones",   group=g4)
+show_fvg  = input.bool(true, "Mostrar FVG H1",      group=g4)
+show_sig  = input.bool(true, "Mostrar señales",     group=g4)
+show_liq  = input.bool(true, "Mostrar niveles liq", group=g4)
+show_dash = input.bool(true, "Mostrar dashboard",   group=g4)
+
+// ─────────────────────────────────────────
+// TIEMPO
+// ─────────────────────────────────────────
+TZ = "America/New_York"
+hr   = hour(time, TZ)
+mn   = minute(time, TZ)
+dow  = dayofweek(time, TZ)
+isH1 = timeframe.isminutes and timeframe.multiplier == 60
+
+nuevo_dia_syn = isH1 and hr == 17 and mn == 0 and barstate.isconfirmed
+buffer_17     = isH1 and hr == 17 and mn < 30
+cierre_ciclo  = isH1 and hr == 20 and mn == 0
+lunes_v1      = isH1 and dow == dayofweek.monday and hr == 0
+
+asia_now   = hr >= kz_asia_ini or hr < kz_asia_fin
+london_now = hr >= kz_lon_ini and hr < kz_lon_fin
+ny_now     = hr >= kz_ny_ini  and hr < kz_ny_fin
+
+// ─────────────────────────────────────────
+// DAILY SINTÉTICO DESDE H1 (anclado a 17:00 NY)
+// ─────────────────────────────────────────
+var float cur_o = na
+var float cur_h = na
+var float cur_l = na
+var float cur_c = na
+
+var float d1_o = na
+var float d1_h = na
+var float d1_l = na
+var float d1_c = na
+
+var float d2_o = na
+var float d2_h = na
+var float d2_l = na
+var float d2_c = na
+
+var float d3_h = na
+var float d3_l = na
+
+var float[] tr_arr = array.new_float()
+
+// v3.4: Arrays para los últimos 11 días sintéticos (D-1 hasta D-11)
+// Permite que la toma de liquidez busque hasta 10 velas atrás
+// Se valida que ninguna vela intermedia rompió el nivel con su close
+HIST_DIAS = 11
+var float[] hist_h = array.new_float()  // highs históricos
+var float[] hist_l = array.new_float()  // lows históricos
+var float[] hist_c = array.new_float()  // closes históricos (v3.4)
+
+if isH1 and barstate.isconfirmed
+    if na(cur_o)
+        cur_o := open
+        cur_h := high
+        cur_l := low
+        cur_c := close
+    else
+        if nuevo_dia_syn
+            prev_c = na(d1_c) ? cur_c : d1_c
+            day_tr = math.max(cur_h - cur_l, math.max(math.abs(cur_h - prev_c), math.abs(cur_l - prev_c)))
+            array.unshift(tr_arr, day_tr)
+            if array.size(tr_arr) > atr_per
+                array.pop(tr_arr)
+
+            d3_h := d2_h
+            d3_l := d2_l
+
+            d2_o := d1_o
+            d2_h := d1_h
+            d2_l := d1_l
+            d2_c := d1_c
+
+            d1_o := cur_o
+            d1_h := cur_h
+            d1_l := cur_l
+            d1_c := cur_c
+
+            // v3.4: Guardar high/low/close del día que acaba de cerrar al inicio del array
+            // Posición 0 = D-1 (más reciente), posición 10 = D-11 (más antiguo)
+            array.unshift(hist_h, cur_h)
+            array.unshift(hist_l, cur_l)
+            array.unshift(hist_c, cur_c)
+            if array.size(hist_h) > HIST_DIAS
+                array.pop(hist_h)
+            if array.size(hist_l) > HIST_DIAS
+                array.pop(hist_l)
+            if array.size(hist_c) > HIST_DIAS
+                array.pop(hist_c)
+
+            cur_o := open
+            cur_h := high
+            cur_l := low
+            cur_c := close
+        else
+            cur_h := math.max(cur_h, high)
+            cur_l := math.min(cur_l, low)
+            cur_c := close
+
+// ATR sintético
+f_avg(_arr) =>
+    _sz = array.size(_arr)
+    _sum = 0.0
+    if _sz > 0
+        for i = 0 to _sz - 1
+            _sum += array.get(_arr, i)
+    _sz > 0 ? _sum / _sz : na
+
+atr_syn = f_avg(tr_arr)
+
+// ─────────────────────────────────────────
+// VALIDACIÓN DAILY SINTÉTICO
+// ─────────────────────────────────────────
+datos_ok = not na(d1_h) and not na(d1_l) and not na(d1_c) and not na(d2_h) and not na(d2_l) and not na(d2_c) and not na(d3_h) and not na(d3_l)
+fvg_d_min = datos_ok and not na(atr_syn) ? atr_syn * fvg_daily_pct : na
+
+// TOMA DE LIQUIDEZ DAILY v3.4 — Búsqueda extendida con validación de nivel vivo
+// D-1 puede barrer mínimo/máximo de cualquier vela entre D-2 y D-11
+// El nivel debe seguir siendo válido: ninguna vela intermedia debe haber cerrado fuera del nivel
+
+bool liq_bull_d = false
+bool liq_bear_d = false
+
+if datos_ok and array.size(hist_l) >= 2
+    // Iteramos desde D-2 (posición 1) hasta D-11 (posición 10) o hasta donde haya datos
+    _max_check_liq = math.min(10, array.size(hist_l) - 1)
+    for i = 1 to _max_check_liq
+        _low_anterior = array.get(hist_l, i)
+        _high_anterior = array.get(hist_h, i)
+
+        // ── Validar nivel ALCISTA ──
+        // Verificar que ninguna vela entre D-1 (excluida) y la vela i (excluida) cerró por debajo
+        if not liq_bull_d and d1_l < _low_anterior and d1_c > _low_anterior
+            _nivel_vivo_bull = true
+            if i > 1
+                for j = 1 to i - 1
+                    _close_intermedio = array.get(hist_c, j)
+                    if _close_intermedio < _low_anterior
+                        _nivel_vivo_bull := false
+                        break
+            if _nivel_vivo_bull
+                liq_bull_d := true
+
+        // ── Validar nivel BAJISTA ──
+        // Verificar que ninguna vela intermedia cerró por encima
+        if not liq_bear_d and d1_h > _high_anterior and d1_c < _high_anterior
+            _nivel_vivo_bear = true
+            if i > 1
+                for j = 1 to i - 1
+                    _close_intermedio = array.get(hist_c, j)
+                    if _close_intermedio > _high_anterior
+                        _nivel_vivo_bear := false
+                        break
+            if _nivel_vivo_bear
+                liq_bear_d := true
+
+        // Si encontramos ambos no necesitamos seguir buscando
+        if liq_bull_d and liq_bear_d
+            break
+
+liq_d_ok = (direccion == "Compra" and liq_bull_d) or (direccion == "Venta" and liq_bear_d)
+
+// FVG DAILY — Sistema de arrays v3.1
+// Múltiples FVGs activos simultáneamente hasta 10 alcistas y 10 bajistas
+// Cada FVG se valida cuando cualquier día posterior cierra dentro con cuerpo respetando el límite
+// Los FVGs caducan después de 20 días sin validación
+
+FVG_MAX_EDAD = 20  // días máximos de vigencia del FVG
+FVG_MAX_CNT  = 10  // máximo de FVGs simultáneos por dirección
+
+// Arrays para almacenar múltiples FVGs
+var float[] fvg_bull_tops = array.new_float()
+var float[] fvg_bull_bots = array.new_float()
+var int[]   fvg_bull_edad = array.new_int()
+
+var float[] fvg_bear_tops = array.new_float()
+var float[] fvg_bear_bots = array.new_float()
+var int[]   fvg_bear_edad = array.new_int()
+
+// Variables de estado (mantienen compatibilidad con el resto del código)
+var bool  fvg_bull_d_on  = false
+var float fvg_bull_top_d = na
+var float fvg_bull_bot_d = na
+
+var bool  fvg_bear_d_on  = false
+var float fvg_bear_top_d = na
+var float fvg_bear_bot_d = na
+
+// ── Detección de nuevo FVG cuando cierra un día sintético ──
+d2_body_max = datos_ok ? math.max(d2_o, d2_c) : na
+d2_body_min = datos_ok ? math.min(d2_o, d2_c) : na
+d1_body_max = datos_ok ? math.max(d1_o, d1_c) : na
+d1_body_min = datos_ok ? math.min(d1_o, d1_c) : na
+
+// Detección sin validación del cuerpo de D-2 (su tamaño es irrelevante)
+// Solo importa que las mechas de D-1 y D-3 no se toquen
+new_fvg_bull = datos_ok and d1_l > d3_h
+new_fvg_bear = datos_ok and d1_h < d3_l
+
+// Variables de validación en este ciclo
+bool fvg_bull_d = false
+bool fvg_bear_d = false
+
+// Solo evaluar cuando se forma un nuevo día sintético
+if nuevo_dia_syn and datos_ok
+    // ── PASO 1: Evaluar validación de FVGs existentes con d1 ──
+    // Alcista: recorrer array y ver si d1 valida algún FVG
+    if array.size(fvg_bull_tops) > 0
+        for i = array.size(fvg_bull_tops) - 1 to 0
+            _top = array.get(fvg_bull_tops, i)
+            _bot = array.get(fvg_bull_bots, i)
+            // Validación: cierre dentro + cuerpo cubre mínimo 50% del FVG
+            _fvg_rango = _top - _bot
+            _fvg_min_50 = _fvg_rango * 0.5
+            // Cuerpo dentro del FVG (intersección entre cuerpo y FVG)
+            _cuerpo_top = math.min(d1_body_max, _top)
+            _cuerpo_bot = math.max(d1_body_min, _bot)
+            _cuerpo_dentro = math.max(0.0, _cuerpo_top - _cuerpo_bot)
+            if d1_c >= _bot and d1_c <= _top and _cuerpo_dentro >= _fvg_min_50
+                fvg_bull_d      := true
+                fvg_bull_top_d  := _top
+                fvg_bull_bot_d  := _bot
+                fvg_bull_d_on   := true
+                // Remover FVG validado
+                array.remove(fvg_bull_tops, i)
+                array.remove(fvg_bull_bots, i)
+                array.remove(fvg_bull_edad, i)
+                break
+
+    // Bajista: recorrer array y ver si d1 valida algún FVG
+    if array.size(fvg_bear_tops) > 0
+        for i = array.size(fvg_bear_tops) - 1 to 0
+            _top = array.get(fvg_bear_tops, i)
+            _bot = array.get(fvg_bear_bots, i)
+            // Validación: cierre dentro + cuerpo cubre mínimo 50% del FVG
+            _fvg_rango = _top - _bot
+            _fvg_min_50 = _fvg_rango * 0.5
+            _cuerpo_top = math.min(d1_body_max, _top)
+            _cuerpo_bot = math.max(d1_body_min, _bot)
+            _cuerpo_dentro = math.max(0.0, _cuerpo_top - _cuerpo_bot)
+            if d1_c <= _top and d1_c >= _bot and _cuerpo_dentro >= _fvg_min_50
+                fvg_bear_d      := true
+                fvg_bear_top_d  := _top
+                fvg_bear_bot_d  := _bot
+                fvg_bear_d_on   := true
+                // Remover FVG validado
+                array.remove(fvg_bear_tops, i)
+                array.remove(fvg_bear_bots, i)
+                array.remove(fvg_bear_edad, i)
+                break
+
+    // ── PASO 2: Invalidar FVGs que fueron rotos por el precio ──
+    if array.size(fvg_bull_tops) > 0
+        for i = array.size(fvg_bull_tops) - 1 to 0
+            _bot = array.get(fvg_bull_bots, i)
+            if d1_c < _bot
+                array.remove(fvg_bull_tops, i)
+                array.remove(fvg_bull_bots, i)
+                array.remove(fvg_bull_edad, i)
+
+    if array.size(fvg_bear_tops) > 0
+        for i = array.size(fvg_bear_tops) - 1 to 0
+            _top = array.get(fvg_bear_tops, i)
+            if d1_c > _top
+                array.remove(fvg_bear_tops, i)
+                array.remove(fvg_bear_bots, i)
+                array.remove(fvg_bear_edad, i)
+
+    // ── PASO 3: Incrementar edad y caducar FVGs viejos ──
+    if array.size(fvg_bull_edad) > 0
+        for i = array.size(fvg_bull_edad) - 1 to 0
+            _edad = array.get(fvg_bull_edad, i) + 1
+            if _edad > FVG_MAX_EDAD
+                array.remove(fvg_bull_tops, i)
+                array.remove(fvg_bull_bots, i)
+                array.remove(fvg_bull_edad, i)
+            else
+                array.set(fvg_bull_edad, i, _edad)
+
+    if array.size(fvg_bear_edad) > 0
+        for i = array.size(fvg_bear_edad) - 1 to 0
+            _edad = array.get(fvg_bear_edad, i) + 1
+            if _edad > FVG_MAX_EDAD
+                array.remove(fvg_bear_tops, i)
+                array.remove(fvg_bear_bots, i)
+                array.remove(fvg_bear_edad, i)
+            else
+                array.set(fvg_bear_edad, i, _edad)
+
+    // ── PASO 4: Registrar nuevo FVG si se formó ──
+    if new_fvg_bull
+        array.push(fvg_bull_tops, d1_l)
+        array.push(fvg_bull_bots, d3_h)
+        array.push(fvg_bull_edad, 0)
+        // Mantener máximo de FVGs
+        while array.size(fvg_bull_tops) > FVG_MAX_CNT
+            array.shift(fvg_bull_tops)
+            array.shift(fvg_bull_bots)
+            array.shift(fvg_bull_edad)
+
+    if new_fvg_bear
+        array.push(fvg_bear_tops, d3_l)
+        array.push(fvg_bear_bots, d1_h)
+        array.push(fvg_bear_edad, 0)
+        while array.size(fvg_bear_tops) > FVG_MAX_CNT
+            array.shift(fvg_bear_tops)
+            array.shift(fvg_bear_bots)
+            array.shift(fvg_bear_edad)
+
+    // Actualizar estado visible del dashboard (último FVG activo del array)
+    if array.size(fvg_bull_tops) > 0 and not fvg_bull_d
+        fvg_bull_d_on  := true
+        fvg_bull_top_d := array.get(fvg_bull_tops, array.size(fvg_bull_tops) - 1)
+        fvg_bull_bot_d := array.get(fvg_bull_bots, array.size(fvg_bull_bots) - 1)
+    else if array.size(fvg_bull_tops) == 0 and not fvg_bull_d
+        fvg_bull_d_on  := false
+        fvg_bull_top_d := na
+        fvg_bull_bot_d := na
+
+    if array.size(fvg_bear_tops) > 0 and not fvg_bear_d
+        fvg_bear_d_on  := true
+        fvg_bear_top_d := array.get(fvg_bear_tops, array.size(fvg_bear_tops) - 1)
+        fvg_bear_bot_d := array.get(fvg_bear_bots, array.size(fvg_bear_bots) - 1)
+    else if array.size(fvg_bear_tops) == 0 and not fvg_bear_d
+        fvg_bear_d_on  := false
+        fvg_bear_top_d := na
+        fvg_bear_bot_d := na
+
+// Liquidez dentro del FVG daily
+liq_fvg_bull_d = fvg_bull_d_on and liq_bull_d and not na(fvg_bull_bot_d) and d1_l >= fvg_bull_bot_d
+liq_fvg_bear_d = fvg_bear_d_on and liq_bear_d and not na(fvg_bear_top_d) and d1_h <= fvg_bear_top_d
+
+fvg_d_ok = (direccion == "Compra" and (fvg_bull_d or liq_fvg_bull_d)) or (direccion == "Venta" and (fvg_bear_d or liq_fvg_bear_d))
+
+tipo_daily = liq_d_ok and fvg_d_ok ? "Liq+FVG" : liq_d_ok ? "Liquidez" : fvg_d_ok ? "FVG" : "Sin conf"
+dia_inv_raw = (liq_d_ok or fvg_d_ok) and direccion != "Inactivo"
+
+// ─────────────────────────────────────────
+// MÁQUINA DE ESTADOS DEL CICLO
+// ─────────────────────────────────────────
+var bool  ciclo_activo     = false
+var int   ciclo_inicio_ts  = na
+var string tipo_daily_latch = "Sin conf"
+
+var int asia_estado  = 3  // 0=Pendiente, 1=Operada, 2=Expirada, 3=N/A
+var int lon_estado   = 3
+var int ny_estado    = 3
+
+var int ops_asia = 0
+var int ops_lon  = 0
+var int ops_ny   = 0
+
+// Apertura del ciclo a las 17:00 NY
+if nuevo_dia_syn
+    if dia_inv_raw
+        ciclo_activo    := true
+        ciclo_inicio_ts := time
+        tipo_daily_latch := tipo_daily
+        asia_estado  := 0
+        lon_estado   := 0
+        ny_estado    := 0
+        ops_asia     := 0
+        ops_lon      := 0
+        ops_ny       := 0
+    else
+        ciclo_activo    := false
+        ciclo_inicio_ts := na
+        tipo_daily_latch := "Sin conf"
+        asia_estado  := 3
+        lon_estado   := 3
+        ny_estado    := 3
+
+// Cierre del ciclo a las 20:00 NY del día siguiente
+ciclo_cerrado = ciclo_activo and not na(ciclo_inicio_ts) and cierre_ciclo and time >= ciclo_inicio_ts + 24 * 60 * 60 * 1000 and barstate.isconfirmed
+if ciclo_cerrado
+    ciclo_activo := false
+    if asia_estado == 0
+        asia_estado := 2
+    if lon_estado == 0
+        lon_estado := 2
+    if ny_estado == 0
+        ny_estado := 2
+
+// Estado general
+ciclo_estado = not ciclo_activo ? "INACTIVO" : buffer_17 ? "BUFFER" : "ACTIVO"
+en_ciclo_activo = ciclo_activo and not buffer_17 and not lunes_v1 and direccion != "Inactivo"
+
+// KZ activa dentro del ciclo
+kz_id = en_ciclo_activo ? (asia_now ? 1 : london_now ? 2 : ny_now ? 3 : 0) : 0
+kz_nombre = kz_id == 1 ? "Asia" : kz_id == 2 ? "London" : kz_id == 3 ? "New York" : "Fuera KZ"
+
+// Permitir señal en esta KZ
+kz_libre = not una_por_kz or (kz_id == 1 and asia_estado == 0) or (kz_id == 2 and lon_estado == 0) or (kz_id == 3 and ny_estado == 0)
+
+// Fondo KZ
+kz_col = kz_id == 1 ? color.new(color.blue, 90) : kz_id == 2 ? color.new(color.orange, 88) : kz_id == 3 ? color.new(color.green, 88) : na
+bgcolor(show_kz and en_ciclo_activo ? kz_col : na, title="Kill Zone")
+
+// ─────────────────────────────────────────
+// NIVELES DE LIQUIDEZ DIARIA VISUAL
+// ─────────────────────────────────────────
+var line liq_high_line = na
+var line liq_low_line  = na
+
+if show_liq and datos_ok and barstate.islast
+    if not na(liq_high_line)
+        line.delete(liq_high_line)
+    if not na(liq_low_line)
+        line.delete(liq_low_line)
+    liq_high_line := line.new(bar_index - 50, d1_h, bar_index + 20, d1_h, color=color.new(#FF6D00, 30), style=line.style_dashed, width=2)
+    liq_low_line  := line.new(bar_index - 50, d1_l, bar_index + 20, d1_l, color=color.new(#2962FF, 30), style=line.style_dashed, width=2)
+
+// Sweep markers removidos — detección interna solamente
+
+// ─────────────────────────────────────────
+// FVG H1 — Con herencia entre KZs
+// ─────────────────────────────────────────
+var float fvg_cur_top = na
+var float fvg_cur_bot = na
+var int   fvg_cur_kz  = 0
+var bool  fvg_cur_on  = false
+var bool  fvg_cur_inv = false
+var bool  fvg_cur_used = false
+
+var float fvg_inh_top = na
+var float fvg_inh_bot = na
+var bool  fvg_inh_on  = false
+var bool  fvg_inh_inv = false
+var bool  fvg_inh_used = false
+
+var int last_kz_id = 0
+var box[] fvg_boxes = array.new_box()
+
+fvg_h1_min = not na(atr_syn) ? atr_syn * fvg_h1_pct : na
+
+// Al cambiar de KZ — heredar FVG
+if en_ciclo_activo and barstate.isconfirmed and kz_id != last_kz_id and kz_id != 0
+    if fvg_cur_on and not fvg_cur_inv and not fvg_cur_used
+        fvg_inh_top  := fvg_cur_top
+        fvg_inh_bot  := fvg_cur_bot
+        fvg_inh_on   := true
+        fvg_inh_inv  := false
+        fvg_inh_used := false
+    fvg_cur_on   := false
+    fvg_cur_top  := na
+    fvg_cur_bot  := na
+    fvg_cur_kz   := 0
+    fvg_cur_inv  := false
+    fvg_cur_used := false
+    last_kz_id   := kz_id
+
+// Detectar nuevo FVG H1 dentro de KZ
+fvg_h1_bull_new = en_ciclo_activo and kz_id != 0 and direccion == "Compra" and not na(fvg_h1_min) and low > high[2] and (low - high[2]) >= fvg_h1_min
+fvg_h1_bear_new = en_ciclo_activo and kz_id != 0 and direccion == "Venta"  and not na(fvg_h1_min) and high < low[2] and (low[2] - high) >= fvg_h1_min
+
+if barstate.isconfirmed and (fvg_h1_bull_new or fvg_h1_bear_new)
+    fvg_cur_top  := fvg_h1_bull_new ? low   : low[2]
+    fvg_cur_bot  := fvg_h1_bull_new ? high[2] : high
+    fvg_cur_kz   := kz_id
+    fvg_cur_on   := true
+    fvg_cur_inv  := false
+    fvg_cur_used := false
+
+    // Visual box
+    new_box = box.new(bar_index - 2, fvg_cur_top, bar_index + 15, fvg_cur_bot,
+         bgcolor=fvg_h1_bull_new ? color.new(#00C853, 80) : color.new(#D50000, 80),
+         border_color=fvg_h1_bull_new ? color.new(#00C853, 40) : color.new(#D50000, 40),
+         border_width=1)
+    array.push(fvg_boxes, new_box)
+    while array.size(fvg_boxes) > 20
+        box.delete(array.shift(fvg_boxes))
+
+// Invalidación FVG
+if fvg_cur_on and not fvg_cur_inv
+    if direccion == "Compra" and close < fvg_cur_bot
+        fvg_cur_inv := true
+    if direccion == "Venta"  and close > fvg_cur_top
+        fvg_cur_inv := true
+
+if fvg_inh_on and not fvg_inh_inv
+    if direccion == "Compra" and close < fvg_inh_bot
+        fvg_inh_inv := true
+    if direccion == "Venta"  and close > fvg_inh_top
+        fvg_inh_inv := true
+
+// Selección de FVG activo
+use_cur = fvg_cur_on and not fvg_cur_inv and not fvg_cur_used and fvg_cur_kz == kz_id
+use_inh = not use_cur and heredar_fvg and fvg_inh_on and not fvg_inh_inv and not fvg_inh_used
+
+sel_fvg_on  = use_cur or use_inh
+sel_fvg_top = use_cur ? fvg_cur_top : use_inh ? fvg_inh_top : na
+sel_fvg_bot = use_cur ? fvg_cur_bot : use_inh ? fvg_inh_bot : na
+sel_fvg_mid = sel_fvg_on ? (sel_fvg_top + sel_fvg_bot) * 0.5 : na
+sel_fvg_src = use_cur ? "Actual" : use_inh ? "Heredado" : "Sin FVG"
+
+plot(show_fvg and sel_fvg_on ? sel_fvg_top : na, "FVG Top", color=use_cur ? color.new(color.aqua, 20) : color.new(color.fuchsia, 30), style=plot.style_linebr, linewidth=2)
+plot(show_fvg and sel_fvg_on ? sel_fvg_bot : na, "FVG Bot", color=use_cur ? color.new(color.aqua, 20) : color.new(color.fuchsia, 30), style=plot.style_linebr, linewidth=2)
+
+// ─────────────────────────────────────────
+// CONFIRMACIÓN H1 — DENTRO DE KZ
+// ─────────────────────────────────────────
+base_eval = isH1 and barstate.isconfirmed and en_ciclo_activo and kz_id != 0 and kz_libre and not lunes_v1
+
+// TOMA DE LIQUIDEZ H1
+// Alcista: barre mínimo anterior, cierra por encima (alineado con Compra)
+h1_liq_bull = base_eval and direccion == "Compra" and low < low[1] and close > low[1]
+// Bajista: barre máximo anterior, cierra por debajo (alineado con Venta)
+h1_liq_bear = base_eval and direccion == "Venta"  and high > high[1] and close < high[1]
+
+// FVG H1 — cierre dentro + cuerpo respeta límite
+h1_fvg_bull = base_eval and direccion == "Compra" and sel_fvg_on and close >= sel_fvg_bot and close <= sel_fvg_top and math.min(open, close) >= sel_fvg_bot
+h1_fvg_bear = base_eval and direccion == "Venta"  and sel_fvg_on and close <= sel_fvg_top and close >= sel_fvg_bot and math.max(open, close) <= sel_fvg_top
+
+// Liquidez dentro de FVG H1
+h1_liq_fvg_bull = h1_liq_bull and sel_fvg_on and low >= sel_fvg_bot - (sel_fvg_top - sel_fvg_bot)
+h1_liq_fvg_bear = h1_liq_bear and sel_fvg_on and high <= sel_fvg_top + (sel_fvg_top - sel_fvg_bot)
+
+// SEÑAL FINAL
+sig_bull = h1_liq_fvg_bull or h1_fvg_bull or h1_liq_bull
+sig_bear = h1_liq_fvg_bear or h1_fvg_bear or h1_liq_bear
+sig_ok   = sig_bull or sig_bear
+
+tipo_h1 = (h1_liq_fvg_bull or h1_liq_fvg_bear) ? "Liq+FVG" : (h1_fvg_bull or h1_fvg_bear) ? "FVG" : (h1_liq_bull or h1_liq_bear) ? "Liquidez" : ""
+
+// ─────────────────────────────────────────
+// CALIDAD DE VELAS (informativo)
+// ─────────────────────────────────────────
+rg_t  = math.max(high - low, syminfo.mintick)
+cb_t  = math.abs(close - open)
+rt_t  = cb_t / rg_t
+mi_t  = math.min(open, close) - low
+mu_t  = high - math.max(open, close)
+cr_t  = (close - low) / rg_t
+
+// Vela tomadora comprimida: cuerpo pequeño + mecha dominante
+v_comp = rt_t <= 0.30 and (direccion == "Compra" ? mi_t > cb_t : mu_t > cb_t)
+
+// Vela víctima robusta: cuerpo grande + poca mecha inferior (compra) o superior (venta)
+rg_v  = math.max(high[1] - low[1], syminfo.mintick)
+cb_v  = math.abs(close[1] - open[1])
+rt_v  = cb_v / rg_v
+mi_v  = math.min(open[1], close[1]) - low[1]
+mu_v  = high[1] - math.max(open[1], close[1])
+v_rob = rt_v >= 0.55 and (direccion == "Compra" ? mi_v / rg_v <= 0.25 : mu_v / rg_v <= 0.25)
+
+// Cierre fuerte
+cf = direccion == "Compra" ? cr_t >= 0.65 : cr_t <= 0.35
+
+cal = v_comp and v_rob ? "ALTA" : v_comp or v_rob ? "MEDIA" : "ESTANDAR"
+
+// ─────────────────────────────────────────
+// CONSECUENCIAS DE LA SEÑAL
+// ─────────────────────────────────────────
+if sig_ok
+    if kz_id == 1
+        asia_estado := 1
+        ops_asia    += 1
+    else if kz_id == 2
+        lon_estado  := 1
+        ops_lon     += 1
+    else if kz_id == 3
+        ny_estado   := 1
+        ops_ny      += 1
+
+    if tipo_h1 != "Liquidez"
+        if use_cur
+            fvg_cur_used := true
+        if use_inh
+            fvg_inh_used := true
+
+// ─────────────────────────────────────────
+// VISUALIZACIÓN SEÑAL + SL
+// ─────────────────────────────────────────
+plotshape(sig_bull and show_sig, "BUY",  shape.labelup,   location.belowbar, color=color.new(#00C853, 0), textcolor=color.white, text="SF▲", size=size.normal)
+plotshape(sig_bear and show_sig, "SELL", shape.labeldown, location.abovebar, color=color.new(#D50000, 0), textcolor=color.white, text="SF▼", size=size.normal)
+
+// Label completo de señal
+if sig_ok and show_sig
+    sl_level = sig_bull ? (sel_fvg_on ? sel_fvg_bot : low[1]) : (sel_fvg_on ? sel_fvg_top : high[1])
+    sig_txt = "🎯 " + tipo_h1 + "\n" + kz_nombre + "\nCal: " + cal + "\nSL: " + str.tostring(sl_level, format.mintick)
+    label.new(bar_index, sig_bull ? low : high, sig_txt,
+         color=sig_bull ? color.new(#00C853, 20) : color.new(#D50000, 20),
+         textcolor=color.white,
+         style=sig_bull ? label.style_label_up : label.style_label_down,
+         size=size.small)
+
+    // Línea SL
+    line.new(bar_index - 1, sl_level, bar_index + 8, sl_level, color=color.new(#FF1744, 50), style=line.style_dotted, width=2)
+
+// ─────────────────────────────────────────
+// CONTADORES Y DISTANCIA
+// ─────────────────────────────────────────
+total_ops = ops_asia + ops_lon + ops_ny
+pend_kz   = (asia_estado == 0 ? 1 : 0) + (lon_estado == 0 ? 1 : 0) + (ny_estado == 0 ? 1 : 0)
+
+is_forex  = syminfo.type == "forex"
+is_jpy    = str.contains(syminfo.ticker, "JPY")
+pip_size  = is_jpy ? 0.01 : 0.0001
+dist_pips = is_forex and objetivo > 0 ? math.abs(objetivo - close) / pip_size : 0.0
+dist_txt  = objetivo > 0 ? (is_forex ? str.tostring(dist_pips, "#.#") + " pips" : str.tostring(math.round(math.abs(objetivo - close) / syminfo.mintick)) + " ticks") : "No definido"
+rr_ok     = objetivo > 0 and not na(atr_syn) and math.abs(objetivo - close) > atr_syn * 2
+
+// ─────────────────────────────────────────
+// DASHBOARD
+// ─────────────────────────────────────────
+if show_dash and barstate.islast
+    var table tb = table.new(position.top_right, 2, 17, bgcolor=color.new(#10131A, 5), border_width=1, border_color=color.new(color.gray, 70))
+
+    table.cell(tb, 0, 0, "SmartFlow v3.4",  text_color=color.new(#00E5FF, 0), bgcolor=color.new(#0F3460, 0), text_halign=text.align_center, text_size=size.small)
+    table.cell(tb, 1, 0, syminfo.ticker,     text_color=color.new(#00E5FF, 0), bgcolor=color.new(#0F3460, 0), text_halign=text.align_center, text_size=size.small)
+
+    tf_col = isH1 ? color.new(#00C853, 0) : color.new(#D50000, 0)
+    table.cell(tb, 0, 1, "Timeframe",   text_color=color.gray,  bgcolor=color.new(#16213E, 0), text_size=size.small)
+    table.cell(tb, 1, 1, isH1 ? "H1 ✅" : "⚠️ Usar H1", text_color=tf_col, bgcolor=color.new(#16213E, 0), text_size=size.small)
+
+    dc = direccion == "Compra" ? color.new(#00C853, 0) : direccion == "Venta" ? color.new(#D50000, 0) : color.gray
+    dt = direccion == "Compra" ? "🟢 COMPRA" : direccion == "Venta" ? "🔴 VENTA" : "⚪ INACTIVO"
+    table.cell(tb, 0, 2, "Dirección",  text_color=color.gray,  bgcolor=color.new(#1A1A2E, 0), text_size=size.small)
+    table.cell(tb, 1, 2, dt,           text_color=dc,          bgcolor=color.new(#1A1A2E, 0), text_size=size.small)
+
+    est_c = ciclo_estado == "ACTIVO" ? color.new(#00C853, 0) : ciclo_estado == "BUFFER" ? color.new(#FFD600, 0) : color.gray
+    table.cell(tb, 0, 3, "Ciclo",      text_color=color.gray,  bgcolor=color.new(#16213E, 0), text_size=size.small)
+    table.cell(tb, 1, 3, ciclo_estado, text_color=est_c,       bgcolor=color.new(#16213E, 0), text_size=size.small)
+
+    kz_c = kz_id == 1 ? color.new(#00E5FF, 0) : kz_id == 2 ? color.new(#FF6D00, 0) : kz_id == 3 ? color.new(#00C853, 0) : color.gray
+    table.cell(tb, 0, 4, "KZ activa",  text_color=color.gray,  bgcolor=color.new(#1A1A2E, 0), text_size=size.small)
+    table.cell(tb, 1, 4, kz_id != 0 ? kz_nombre : "Fuera KZ", text_color=kz_c, bgcolor=color.new(#1A1A2E, 0), text_size=size.small)
+
+    dia_c = tipo_daily_latch != "Sin conf" ? color.new(#00C853, 0) : color.new(#D50000, 0)
+    table.cell(tb, 0, 5, "Daily",      text_color=color.gray,  bgcolor=color.new(#16213E, 0), text_size=size.small)
+    table.cell(tb, 1, 5, tipo_daily_latch, text_color=dia_c,   bgcolor=color.new(#16213E, 0), text_size=size.small)
+
+    atr_txt = not na(atr_syn) ? str.tostring(atr_syn, "#.#####") : "N/A"
+    table.cell(tb, 0, 6, "ATR sinté.", text_color=color.gray,  bgcolor=color.new(#1A1A2E, 0), text_size=size.small)
+    table.cell(tb, 1, 6, atr_txt,      text_color=color.white, bgcolor=color.new(#1A1A2E, 0), text_size=size.small)
+
+    fvg_c = use_cur ? color.new(#00E5FF, 0) : use_inh ? color.new(#FF4DFF, 0) : color.gray
+    table.cell(tb, 0, 7, "FVG H1",     text_color=color.gray,  bgcolor=color.new(#16213E, 0), text_size=size.small)
+    table.cell(tb, 1, 7, sel_fvg_src,  text_color=fvg_c,       bgcolor=color.new(#16213E, 0), text_size=size.small)
+
+    a_st = asia_estado == 0 ? "Pend" : asia_estado == 1 ? "Op" : asia_estado == 2 ? "Exp" : "N/A"
+    l_st = lon_estado  == 0 ? "Pend" : lon_estado  == 1 ? "Op" : lon_estado  == 2 ? "Exp" : "N/A"
+    n_st = ny_estado   == 0 ? "Pend" : ny_estado   == 1 ? "Op" : ny_estado   == 2 ? "Exp" : "N/A"
+    table.cell(tb, 0, 8, "KZ estados", text_color=color.gray,  bgcolor=color.new(#1A1A2E, 0), text_size=size.small)
+    table.cell(tb, 1, 8, "A:" + a_st + " L:" + l_st + " N:" + n_st, text_color=color.white, bgcolor=color.new(#1A1A2E, 0), text_size=size.small)
+
+    table.cell(tb, 0, 9, "Ops/Pend",   text_color=color.gray,  bgcolor=color.new(#16213E, 0), text_size=size.small)
+    table.cell(tb, 1, 9, "Ops:" + str.tostring(total_ops) + " | Pend:" + str.tostring(pend_kz), text_color=color.white, bgcolor=color.new(#16213E, 0), text_size=size.small)
+
+    cal_c = cal == "ALTA" ? color.new(#00C853, 0) : cal == "MEDIA" ? color.new(#FFD600, 0) : color.gray
+    table.cell(tb, 0, 10, "Calidad",   text_color=color.gray,  bgcolor=color.new(#1A1A2E, 0), text_size=size.small)
+    table.cell(tb, 1, 10, cal,         text_color=cal_c,       bgcolor=color.new(#1A1A2E, 0), text_size=size.small)
+
+    cf_c = cf ? color.new(#00C853, 0) : color.new(#FFD600, 0)
+    table.cell(tb, 0, 11, "Cierre",    text_color=color.gray,  bgcolor=color.new(#16213E, 0), text_size=size.small)
+    table.cell(tb, 1, 11, cf ? "Fuerte ✅" : "Débil ⚠️", text_color=cf_c, bgcolor=color.new(#16213E, 0), text_size=size.small)
+
+    rr_c = rr_ok ? color.new(#00C853, 0) : color.new(#FFD600, 0)
+    table.cell(tb, 0, 12, "Dist. Obj", text_color=color.gray,  bgcolor=color.new(#1A1A2E, 0), text_size=size.small)
+    table.cell(tb, 1, 12, objetivo > 0 ? (rr_ok ? "✅ " : "⚠️ ") + dist_txt : "No definido", text_color=rr_c, bgcolor=color.new(#1A1A2E, 0), text_size=size.small)
+
+    liq_h = datos_ok ? str.tostring(d1_h, format.mintick) : "N/A"
+    liq_l = datos_ok ? str.tostring(d1_l, format.mintick) : "N/A"
+    table.cell(tb, 0, 13, "Liq D-1",   text_color=color.gray,  bgcolor=color.new(#16213E, 0), text_size=size.small)
+    table.cell(tb, 1, 13, "H:" + liq_h + " L:" + liq_l, text_color=color.white, bgcolor=color.new(#16213E, 0), text_size=size.small)
+
+    // DEBUG: FVG Daily estado
+    fvg_d_debug = fvg_bull_d_on ? "Bull ON T:" + str.tostring(fvg_bull_top_d, format.mintick) + " B:" + str.tostring(fvg_bull_bot_d, format.mintick) : fvg_bear_d_on ? "Bear ON T:" + str.tostring(fvg_bear_top_d, format.mintick) + " B:" + str.tostring(fvg_bear_bot_d, format.mintick) : "Sin FVG D"
+    fvg_d_col = (fvg_bull_d_on or fvg_bear_d_on) ? color.new(#00E5FF, 0) : color.gray
+    table.cell(tb, 0, 14, "FVG Daily", text_color=color.gray, bgcolor=color.new(#1A1A2E, 0), text_size=size.small)
+    table.cell(tb, 1, 14, fvg_d_debug, text_color=fvg_d_col, bgcolor=color.new(#1A1A2E, 0), text_size=size.small)
+
+    // DEBUG: Validación FVG
+    fvg_val_debug = fvg_bull_d ? "✅ Bull validado" : fvg_bear_d ? "✅ Bear validado" : "❌ No validado"
+    fvg_val_col = (fvg_bull_d or fvg_bear_d) ? color.new(#00C853, 0) : color.new(#D50000, 0)
+    table.cell(tb, 0, 15, "FVG Valid", text_color=color.gray, bgcolor=color.new(#16213E, 0), text_size=size.small)
+    table.cell(tb, 1, 15, fvg_val_debug, text_color=fvg_val_col, bgcolor=color.new(#16213E, 0), text_size=size.small)
+
+    // DEBUG: D1 datos
+    d1_debug = datos_ok ? "C:" + str.tostring(d1_c, format.mintick) + " H:" + str.tostring(d1_h, format.mintick) + " L:" + str.tostring(d1_l, format.mintick) : "Sin datos D1"
+    table.cell(tb, 0, 16, "D1 sintético", text_color=color.gray, bgcolor=color.new(#1A1A2E, 0), text_size=size.small)
+    table.cell(tb, 1, 16, d1_debug, text_color=color.white, bgcolor=color.new(#1A1A2E, 0), text_size=size.small)
+
+// ─────────────────────────────────────────
+// ALERTAS JSON → RAILWAY → TELEGRAM
+// ─────────────────────────────────────────
+sl_val = sig_bull ? (sel_fvg_on ? sel_fvg_bot : low[1]) : sig_bear ? (sel_fvg_on ? sel_fvg_top : high[1]) : na
+sl_txt = not na(sl_val) ? str.tostring(sl_val, format.mintick) : "N/A"
+
+msg_signal = '{"tipo_msg":"signal",' +
+     '"par":"' + syminfo.ticker + '",' +
+     '"direccion":"' + direccion + '",' +
+     '"ciclo":"' + ciclo_estado + '",' +
+     '"kz":"' + kz_nombre + '",' +
+     '"tipo":"' + tipo_h1 + '",' +
+     '"fvg_src":"' + sel_fvg_src + '",' +
+     '"calidad":"' + cal + '",' +
+     '"cierre_fuerte":"' + (cf ? "si" : "no") + '",' +
+     '"vela_comp":"' + (v_comp ? "si" : "no") + '",' +
+     '"vic_robusta":"' + (v_rob ? "si" : "no") + '",' +
+     '"daily":"' + tipo_daily_latch + '",' +
+     '"ops_asia":"' + str.tostring(ops_asia) + '",' +
+     '"ops_lon":"' + str.tostring(ops_lon) + '",' +
+     '"ops_ny":"' + str.tostring(ops_ny) + '",' +
+     '"pendientes":"' + str.tostring(pend_kz) + '",' +
+     '"sl":"' + sl_txt + '",' +
+     '"dist_obj":"' + dist_txt + '",' +
+     '"precio":"' + str.tostring(close, format.mintick) + '"}'
+
+msg_fin = '{"tipo_msg":"fin_dia",' +
+     '"par":"' + syminfo.ticker + '",' +
+     '"daily":"' + tipo_daily_latch + '",' +
+     '"ops_asia":"' + str.tostring(ops_asia) + '",' +
+     '"ops_lon":"' + str.tostring(ops_lon) + '",' +
+     '"ops_ny":"' + str.tostring(ops_ny) + '",' +
+     '"asia":"' + (asia_estado == 0 ? "Pendiente" : asia_estado == 1 ? "Operada" : "Expirada") + '",' +
+     '"london":"' + (lon_estado == 0 ? "Pendiente" : lon_estado == 1 ? "Operada" : "Expirada") + '",' +
+     '"ny":"' + (ny_estado == 0 ? "Pendiente" : ny_estado == 1 ? "Operada" : "Expirada") + '"}'
+
+if sig_ok and barstate.isconfirmed
+    alert(msg_signal, alert.freq_once_per_bar_close)
+
+if ciclo_cerrado
+    alert(msg_fin, alert.freq_once_per_bar_close)
+
+// ─────────────────────────────────────────
+// ALERTA DE CICLO (apertura validada 17:00 NY) — v3.5
+// Dispara cuando el ciclo se abre validado. La consolidacion
+// de "ciclos activos del dia" la hace el bot, no el Pine.
+// ─────────────────────────────────────────
+ciclo_abierto_v35 = nuevo_dia_syn and dia_inv_raw
+
+msg_ciclo = '{"tipo_msg":"ciclo",' +
+     '"par":"' + syminfo.ticker + '",' +
+     '"direccion":"' + direccion + '",' +
+     '"bar_time":"' + str.tostring(time) + '",' +
+     '"criterio":"' + tipo_daily + '",' +
+     '"liq_high":"' + str.tostring(d1_h, format.mintick) + '",' +
+     '"liq_low":"' + str.tostring(d1_l, format.mintick) + '",' +
+     '"proyeccion":"' + str.tostring(objetivo, format.mintick) + '"}'
+
+if ciclo_abierto_v35
+    alert(msg_ciclo, alert.freq_once_per_bar_close)
