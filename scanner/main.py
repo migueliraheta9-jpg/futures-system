@@ -23,7 +23,7 @@ import logging
 import threading
 import unicodedata
 from decimal import Decimal, InvalidOperation
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 
 import requests
@@ -126,6 +126,15 @@ def fmt_horas(dt_utc: datetime) -> str:
     """'10:00 NY (09:00 SV)'"""
     return (f"{dt_utc.astimezone(_NY_TZ).strftime('%H:%M')} NY "
             f"({dt_utc.astimezone(_SV_TZ).strftime('%H:%M')} SV)")
+
+
+def fmt_rango_1h(cierre_utc: datetime) -> str:
+    """Vela de 1h con su rango, como la nombra TradingView (por apertura):
+    '13:00–14:00 NY (12:00–13:00 SV)'."""
+    apertura = cierre_utc - timedelta(hours=1)
+    def r(tz):
+        return f"{apertura.astimezone(tz).strftime('%H:%M')}–{cierre_utc.astimezone(tz).strftime('%H:%M')}"
+    return f"{r(_NY_TZ)} NY ({r(_SV_TZ)} SV)"
 
 
 def ms_a_dt(ms: int) -> datetime:
@@ -320,8 +329,10 @@ def construir_mensaje(bar_close_ms: int, reportes: dict, direccion: str):
         n1 += t1
         n4 += t4
 
-    marco = "1h + 4h" if cierre_4h else "1h"
-    cab = f"🔎 <b>ESCÁNER</b> · cierre {fmt_horas(ms_a_dt(bar_close_ms))} · {marco}"
+    cierre = ms_a_dt(bar_close_ms)
+    cab = f"🔎 <b>ESCÁNER</b> · vela 1h {fmt_rango_1h(cierre)}"
+    if cierre_4h:
+        cab += f" + 4h que cierra {cierre.astimezone(_NY_TZ).strftime('%H:%M')} NY"
     if n1 == 0 and n4 == 0:
         resumen = f"Sin tomas · 0/{total}"
     else:
