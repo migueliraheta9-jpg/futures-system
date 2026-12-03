@@ -1,0 +1,91 @@
+//@version=5
+indicator("SmartFlow Scanner v1.0", overlay=true, max_labels_count=200)
+
+// ═══════════════════════════════════════════════════════════════
+//  SMARTFLOW SCANNER scan-1.0 — Tomas de liquidez 1h y 4h (CRT)
+//  Miguel Iraheta — Quantum Flow Academy
+//  Correr en: H1. Una alerta por instrumento (MES1!, MNQ1!, YM1!),
+//  condición "Any alert() function call", webhook = servicio scanner/?key=...
+//
+//  Toma de máximo: la vela supera el máximo de la vela anterior y cierra por debajo de él.
+//  Toma de mínimo: la vela perfora el mínimo de la vela anterior y cierra por encima de él.
+//
+//  Reporta en CADA cierre de 1h, haya toma o no (latido). En los cierres que
+//  coinciden con el cierre de una vela de 4h, reporta también la toma de 4h.
+//  La vela de 4h se arma con las velas de 1h del propio gráfico, así no depende
+//  de request.security ni de horas escritas a mano.
+//  El filtro de dirección y el encendido/apagado viven en el servidor, no aquí.
+// ═══════════════════════════════════════════════════════════════
+
+VERSION_PINE = "scan-1.0"
+
+isH1 = timeframe.isminutes and timeframe.multiplier == 60
+
+// ─────────────────────────────────────────
+// TOMA 1H (vela actual vs vela anterior)
+// ─────────────────────────────────────────
+h1_max = high > high[1] and close < high[1]
+h1_min = low < low[1] and close > low[1]
+h1_toma = h1_max and h1_min ? "ambos" : h1_max ? "max" : h1_min ? "min" : "no"
+
+// ─────────────────────────────────────────
+// VELA 4H ARMADA DESDE 1H
+// ─────────────────────────────────────────
+// Nueva vela de 4h cuando cambia el periodo de 240 minutos (alineado a la sesión del gráfico).
+nueva_4h = timeframe.change("240")
+
+var float h4_cur_hi  = na
+var float h4_cur_lo  = na
+var float h4_prev_hi = na
+var float h4_prev_lo = na
+
+if nueva_4h
+    h4_prev_hi := h4_cur_hi
+    h4_prev_lo := h4_cur_lo
+    h4_cur_hi  := high
+    h4_cur_lo  := low
+else
+    h4_cur_hi := na(h4_cur_hi) ? high : math.max(h4_cur_hi, high)
+    h4_cur_lo := na(h4_cur_lo) ? low  : math.min(h4_cur_lo, low)
+
+// Esta vela de 1h cierra junto con la de 4h: mismo cierre, o último cierre de la sesión
+// (la última vela de 4h del día dura 3 horas por la pausa de CME 17:00–18:00 NY).
+cierre_4h = time_close == time_close("240") or session.islastbar
+
+h4_max = cierre_4h and not na(h4_prev_hi) and h4_cur_hi > h4_prev_hi and close < h4_prev_hi
+h4_min = cierre_4h and not na(h4_prev_lo) and h4_cur_lo < h4_prev_lo and close > h4_prev_lo
+h4_toma = not cierre_4h ? "na" : h4_max and h4_min ? "ambos" : h4_max ? "max" : h4_min ? "min" : "no"
+
+// ─────────────────────────────────────────
+// VISUAL (solo referencia en el gráfico)
+// ─────────────────────────────────────────
+plotshape(isH1 and h1_min, "Toma mín 1h", shape.triangleup,   location.belowbar, color.new(color.teal, 0),  size=size.tiny)
+plotshape(isH1 and h1_max, "Toma máx 1h", shape.triangledown, location.abovebar, color.new(color.orange, 0), size=size.tiny)
+plotshape(isH1 and h4_min, "Toma mín 4h", shape.labelup,      location.belowbar, color.new(color.blue, 0),  text="4h", textcolor=color.white, size=size.small)
+plotshape(isH1 and h4_max, "Toma máx 4h", shape.labeldown,    location.abovebar, color.new(color.red, 0),   text="4h", textcolor=color.white, size=size.small)
+
+if barstate.islast and not isH1
+    label.new(bar_index, high, "Scanner: usar en gráfico de 1h", color=color.red, textcolor=color.white, style=label.style_label_down)
+
+// ─────────────────────────────────────────
+// REPORTE JSON → RAILWAY (scanner/) — en cada cierre de 1h
+// ─────────────────────────────────────────
+f_num(v) => na(v) ? "null" : str.tostring(v, format.mintick)
+
+msg_scan = '{"tipo_msg":"scan",' +
+     '"par":"' + syminfo.root + '",' +
+     '"contrato":"' + syminfo.ticker + '",' +
+     '"version":"' + VERSION_PINE + '",' +
+     '"bar_time":"' + str.tostring(time) + '",' +
+     '"bar_close":"' + str.tostring(time_close) + '",' +
+     '"cierre_4h":' + (cierre_4h ? 'true' : 'false') + ',' +
+     '"h1":"' + h1_toma + '",' +
+     '"h1_prev_hi":' + f_num(high[1]) + ',' +
+     '"h1_prev_lo":' + f_num(low[1]) + ',' +
+     '"h4":"' + h4_toma + '",' +
+     '"h4_prev_hi":' + f_num(cierre_4h ? h4_prev_hi : na) + ',' +
+     '"h4_prev_lo":' + f_num(cierre_4h ? h4_prev_lo : na) + ',' +
+     '"close":' + f_num(close) + '}'
+
+if isH1 and barstate.isconfirmed
+    alert(msg_scan, alert.freq_once_per_bar_close)

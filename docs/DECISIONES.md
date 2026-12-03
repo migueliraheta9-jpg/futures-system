@@ -17,6 +17,8 @@
 | 13 | Ingest manual primero, Tradovate después | No bloquear MVP |
 | 14 | 5 Lucid pasan a banco de pruebas cuando Apex ≥ 8 | Validar cambios sin riesgo |
 | 15 | Pine marca TODAS las señales por KZ (una_por_kz=false). Miguel filtra al confirmar | Re-entrada tras toma de liquidez es válida para Miguel. ops_asia/lon/ny en el payload = ordinal de la señal dentro de la KZ |
+| 16 | Escáner de tomas 1h/4h como servicio aparte (scanner/), sin tocar signals/ | Capturar oportunidades fuera del ciclo sin arriesgar el bot validado. Toma = CRT vs vela anterior. Reporta cada cierre de 1h (latido), consolida MES/MNQ/YM por vela (SMT visible), filtro compras/ventas y encendido por Telegram. Informativo: no suma a n |
+| 17 | Alertas de futuros sobre contrato continuo (MES1!, MNQ1!, YM1!) | Los contratos con vencimiento (Z2026) dejan de disparar al vencer; el continuo rota solo |
 
 ## Pendientes de verificar (no asumidos como ciertos)
 - Trailing exacto de Apex 150K (asumido $5,000)

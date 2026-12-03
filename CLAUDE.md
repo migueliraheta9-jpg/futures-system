@@ -7,6 +7,10 @@ de smartflow-signals (forex), que NO se modifica bajo ninguna circunstancia.
 ## Servicios
 - signals/    → bot de operación: Pine → webhook → Postgres → Telegram
 - portfolio/  → gestión de cuentas: estados, reglas por firma, alertas, estadística
+- scanner/    → escáner de tomas de liquidez 1h/4h (pine/scanner_v1.pine → webhook →
+                tablas scan_* → Telegram). Independiente de signals/: no lee ni escribe
+                sus tablas. Encendido/apagado por comandos en el chat de futuros.
+                NO suma al contador de n de la estrategia.
 
 ## Stack (idéntico a smartflow-signals)
 - Python 3.13 pinned en .python-version por servicio

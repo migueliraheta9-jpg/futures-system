@@ -55,6 +55,12 @@ Cuentas activas: Lucid 5 / Apex 0 / Topstep 0
 - [ ] 2.10 Capa LLM de auditoría de proceso (cero estadística)
 - [ ] Ingest Tradovate API
 
+### Módulo aparte — Escáner (scanner/) — no suma a n
+- [x] S.1 Diseño aprobado (2026-12-02): toma CRT 1h/4h, reporte por cierre de 1h,
+        consolidado de 3 índices, filtro compras/ventas, comandos en Telegram
+- [ ] S.2 Código revisado y desplegado (servicio Railway desde rama `scanner`)
+- [ ] S.3 Script + 3 alertas en TradingView (MES1!, MNQ1!, YM1!) y prueba real
+
 ### Fuera de alcance (no construir)
 Dashboard web · gráficos · captura de imágenes TradingView · integración con
 copier · análisis por dimensión de setup (hasta n>100 por celda) · cualquier
